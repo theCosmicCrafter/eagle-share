@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Eagle Share</title>
+<title>LAN Gallery</title>
 <link rel="icon" href="data:,">
 <style>
   :root { --bg:#1c1c1e; --panel:#262628; --hover:#323235; --text:#e8e8ea;
@@ -66,12 +66,27 @@
   }
   #menuBtn { display:none; background:var(--hover); color:var(--text); border:0;
              border-radius:8px; padding:8px 12px; font-size:16px; }
+  /* drag-and-drop upload */
+  #drop { position:fixed; inset:0; background:rgba(79,142,247,.18); z-index:60;
+          display:none; align-items:center; justify-content:center;
+          border:3px dashed var(--accent); pointer-events:none; }
+  #drop.on { display:flex; }
+  #drop div { font-size:20px; font-weight:600; color:#fff; background:rgba(0,0,0,.7);
+              padding:18px 30px; border-radius:12px; }
+  #ups { position:fixed; right:14px; bottom:14px; z-index:61; display:flex;
+         flex-direction:column; gap:8px; max-width:280px; }
+  .up { background:var(--panel); border:1px solid #3d3d42; border-radius:8px;
+        padding:8px 12px; font-size:12px; }
+  .up .bar { height:4px; background:#333; border-radius:2px; margin-top:6px; overflow:hidden; }
+  .up .bar i { display:block; height:100%; background:var(--accent); width:0; }
+  .up.err { border-color:#ff453a; color:#ff8a80; }
+  .up.ok { border-color:#34c759; }
 </style>
 </head>
 <body>
 <header>
   <button id="menuBtn">☰</button>
-  <h1>Eagle Share</h1>
+  <h1>LAN Gallery</h1>
   <input id="search" type="search" placeholder="Search names, tags, descriptions…">
   <span id="count"></span>
 </header>
@@ -86,6 +101,8 @@
   </div>
   <div id="grid"></div>
 </main>
+<div id="drop"><div>Drop to add to this library</div></div>
+<div id="ups"></div>
 <div id="lb">
   <div id="lb-top">
     <div id="lb-title"></div>
@@ -232,6 +249,47 @@ async function shareCurrent(){
   }catch(e){}
 }
 document.getElementById('lb-share').onclick=e=>{e.stopPropagation();shareCurrent();};
+
+// drag-and-drop upload — two-way: files dropped here are imported into the
+// host library through Eagle's local API
+const dropEl = document.getElementById('drop'), upsEl = document.getElementById('ups');
+let dragDepth = 0;
+window.addEventListener('dragenter', e => { e.preventDefault(); if(e.dataTransfer && [...e.dataTransfer.types].includes('Files')){ dragDepth++; dropEl.classList.add('on'); } });
+window.addEventListener('dragleave', e => { e.preventDefault(); if(--dragDepth<=0){ dragDepth=0; dropEl.classList.remove('on'); } });
+window.addEventListener('dragover', e => e.preventDefault());
+window.addEventListener('drop', e => {
+  e.preventDefault(); dragDepth=0; dropEl.classList.remove('on');
+  const files = e.dataTransfer && e.dataTransfer.files ? [...e.dataTransfer.files] : [];
+  for(const f of files) uploadFile(f);
+});
+
+function upNote(f){
+  const d = document.createElement('div');
+  d.className='up';
+  d.innerHTML = esc(f.name)+'<div class="bar"><i></i></div><div class="st">uploading…</div>';
+  upsEl.appendChild(d);
+  setTimeout(()=>{ if(d.parentNode) d.parentNode.removeChild(d); }, 30000);
+  return d;
+}
+
+async function uploadFile(f){
+  const note = upNote(f), bar = note.querySelector('.bar i'), st = note.querySelector('.st');
+  try{
+    const r = await fetch('/api/upload?name='+encodeURIComponent(f.name), {
+      method:'POST',
+      headers:{'Content-Type':'application/octet-stream'},
+      body:f,
+    });
+    const j = await r.json().catch(()=>({}));
+    if(r.status===401){ note.classList.add('err'); st.textContent='sign in with the PIN to upload'; bar.style.background='#ff453a'; return; }
+    if(!r.ok){ note.classList.add('err'); st.textContent=j.error||('upload failed ('+r.status+')'); bar.style.background='#ff453a'; return; }
+    note.classList.add('ok'); bar.style.width='100%';
+    st.textContent='added to library — indexing…';
+    setTimeout(()=>{ loadMeta().then(reload); }, 5000);
+  }catch(err){
+    note.classList.add('err'); st.textContent='network error'; bar.style.background='#ff453a';
+  }
+}
 
 loadMeta().then(reload);
 </script>

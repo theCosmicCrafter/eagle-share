@@ -1,14 +1,19 @@
-// Eagle Share — control panel. Talks to the loopback control plane (127.0.0.1:8320)
+// LAN Gallery — control panel. Talks to the loopback control plane (127.0.0.1:8320)
 // so it can start/stop the gallery regardless of JS-realm boundaries.
 (function () {
     const CTRL = 'http://127.0.0.1:' + (typeof CFGCTRL === 'undefined' ? 8320 : CFGCTRL);
+    // read the token lazily: js/service.js publishes it on globalThis once
+    // the plugin bootstrap fires, which may be after this script parses
+    const token = () => globalThis.ES_CTRL_TOKEN || '';
     const $ = id => document.getElementById(id);
     const msg = (t, cls) => { const m = $('msg'); m.textContent = t || ''; m.className = cls || ''; };
 
     async function call(path, body) {
+        const headers = { 'X-ES-Ctrl': '1', 'X-ES-Ctrl-Token': token() };
+        if (body) headers['Content-Type'] = 'application/json';
         const r = await fetch(CTRL + path, {
             method: body ? 'POST' : 'GET',
-            headers: body ? { 'Content-Type': 'application/json', 'X-ES-Ctrl': '1' } : { 'X-ES-Ctrl': '1' },
+            headers,
             body: body ? JSON.stringify(body) : undefined,
         });
         return r.json();
@@ -98,6 +103,12 @@
         await call('/control/config', { pin: v });
         $('inPin').value = '';
         msg(v ? 'PIN set' : 'PIN cleared', 'ok'); refresh();
+    };
+    $('bTok').onclick = async () => {
+        const v = $('inTok').value;
+        await call('/control/config', { eagleToken: v });
+        $('inTok').value = '';
+        msg(v ? 'Eagle API token set' : 'Eagle API token cleared', 'ok');
     };
     $('bPinClear').onclick = async () => {
         await call('/control/config', { pin: '' });

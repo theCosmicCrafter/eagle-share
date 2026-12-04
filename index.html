@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Eagle Share</title>
+<title>LAN Gallery</title>
 <style>
   :root { --bg:#1c1c1e; --panel:#262628; --hover:#323235; --text:#e8e8ea;
           --dim:#9a9aa0; --accent:#4f8ef7; --ok:#34c759; --err:#ff453a; }
@@ -46,7 +46,7 @@
 </style>
 </head>
 <body>
-  <h1>Eagle Share</h1>
+  <h1>LAN Gallery</h1>
   <div class="sub">LAN gallery for this library</div>
 
   <div class="card">
@@ -82,6 +82,11 @@
       <div><label>PIN (blank = open on LAN)</label><input id="inPin" type="password" placeholder="optional"></div>
       <button class="btn btn2" id="bPin">Set</button>
       <button class="btn btn2" id="bPinClear">Clear</button>
+    </div>
+    <hr>
+    <div class="fieldrow">
+      <div><label>Eagle API token (only if Eagle requires one — enables uploads)</label><input id="inTok" type="password" placeholder="usually blank"></div>
+      <button class="btn btn2" id="bTok">Set</button>
     </div>
     <div class="hint">Bound to your LAN interface only — nothing is exposed to the
       internet or VPN tunnel. First start may trigger a one-time Windows Firewall
