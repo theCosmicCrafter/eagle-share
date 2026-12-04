@@ -382,7 +382,13 @@ function createGallery(opts) {
                 'Content-Type': MIME[ext] || 'application/octet-stream',
                 'Content-Length': st.size,
                 'X-Content-Type-Options': 'nosniff',
-                'Content-Security-Policy': "default-src 'none'",
+                // media files (SVG especially) get a fully locked-down CSP so no
+                // script can ever execute in the gallery origin; the gallery HTML
+                // itself needs its inline styles/scripts, so it gets a self-only
+                // policy with inline allowances instead of none
+                'Content-Security-Policy': ext === 'html'
+                    ? "default-src 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:"
+                    : "default-src 'none'",
             };
             if (opts2 && opts2.dl) h['Content-Disposition'] = 'attachment; filename="' + encodeURIComponent(opts2.dl).replace(/"/g, '') + '"';
             res.writeHead(200, h);
