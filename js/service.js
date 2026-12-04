@@ -9,10 +9,10 @@ const fs = require('fs');
 const path = require('path');
 const http = require('http');
 const crypto = require('crypto');
-const { createGallery, lanIP } = require('../server/server.js');
+const { createGallery, lanIP, hashPin } = require('../server/server.js');
 
 const CTRL_PORT = 8320;
-const cfg = { enabled: false, port: 8321, pin: '', ctrlPort: CTRL_PORT };
+const cfg = { enabled: false, port: 8321, pinHash: '', ctrlPort: CTRL_PORT, blocked: [], eagleToken: '', eagleApiBase: '' };
 let pluginDir = null;
 let gallery = null;
 let externalUrl = null;   // another server already owns the gallery port
@@ -25,6 +25,14 @@ function tokenPath() { return path.join(pluginDir || process.cwd(), '.ctrl-token
 function loadConfig() {
     try { Object.assign(cfg, JSON.parse(fs.readFileSync(configPath(), 'utf8'))); }
     catch (e) {}
+    // migrate legacy plaintext PINs to PBKDF2 hashes; plaintext never persists
+    let migrated = false;
+    if (typeof cfg.pin === 'string' && cfg.pin) {
+        cfg.pinHash = hashPin(cfg.pin);
+        migrated = true;
+    }
+    if ('pin' in cfg) { delete cfg.pin; migrated = true; }
+    if (migrated) saveConfig();
     // Unpredictable per-installation control credential. Lives only in the
     // .ctrl-token file on disk (never in config.json, never served over HTTP)
     // and is required on every control-plane request. Both the service
@@ -115,13 +123,21 @@ async function startGallery() {
     }
     if (!gallery) {
         gallery = createGallery({
-            port: cfg.port, pin: cfg.pin,
+            port: cfg.port, pinHash: cfg.pinHash, blocked: cfg.blocked,
+            secret: cfg.ctrlToken,
+            eagleToken: cfg.eagleToken, eagleApiBase: cfg.eagleApiBase || undefined,
             dataDir: pluginDir || process.cwd(),
             getLibraryPath,
-            onConfig: c => { cfg.pin = c.pin; cfg.port = c.port; saveConfig(); },
+            onConfig: c => {
+                cfg.pinHash = c.pinHash; cfg.port = c.port;
+                if (Array.isArray(c.blocked)) cfg.blocked = c.blocked;
+                saveConfig();
+            },
         });
     } else {
-        gallery.cfg.port = cfg.port; gallery.cfg.pin = cfg.pin;
+        gallery.cfg.port = cfg.port; gallery.cfg.pinHash = cfg.pinHash;
+        gallery.cfg.eagleToken = cfg.eagleToken;
+        if (cfg.eagleApiBase) gallery.cfg.eagleApiBase = cfg.eagleApiBase;
     }
     try {
         const r = await gallery.start();
@@ -145,7 +161,7 @@ function statusPayload() {
         external: !!externalUrl,
         url: externalUrl || (g.running ? 'http://' + lanIP() + ':' + g.port : null),
         lanIP: lanIP(),
-        port: cfg.port, pinSet: !!(g.pinSet || cfg.pin),
+        port: cfg.port, pinSet: !!(g.pinSet || cfg.pinHash),
         libraryPath: getLibraryPath(),
         libraryName: (() => { try { return eagle.library.name; } catch (e) { return null; } })(),
         total: g.total || 0, scanning: !!g.scanning, progress: g.progress || 0,
@@ -212,7 +228,19 @@ function ctrlRoute(req, res) {
                 if (typeof j.port === 'number' && j.port > 0 && j.port < 65536 && j.port !== cfg.port) {
                     cfg.port = j.port; restart = cfg.enabled;
                 }
-                if (typeof j.pin === 'string') { cfg.pin = j.pin; if (gallery) gallery.cfg.pin = j.pin; }
+                if (typeof j.pin === 'string') {
+                    // hash immediately — the plaintext never reaches disk or memory state
+                    cfg.pinHash = j.pin ? hashPin(j.pin) : '';
+                    if (gallery) gallery.cfg.pinHash = cfg.pinHash;
+                }
+                if (typeof j.eagleToken === 'string') {
+                    cfg.eagleToken = j.eagleToken;
+                    if (gallery) gallery.cfg.eagleToken = j.eagleToken;
+                }
+                if (Array.isArray(j.blocked)) {
+                    cfg.blocked = j.blocked.map(String);
+                    if (gallery) { gallery.cfg.blocked = cfg.blocked; }
+                }
                 saveConfig();
                 if (restart) { await stopGallery(); await startGallery(); }
                 return send({ ok: true });

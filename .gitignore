@@ -4,3 +4,4 @@ window-state.json
 *.eagleplugin
 node_modules/
 .ctrl-token
+access.log

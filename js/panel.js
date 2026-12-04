@@ -104,6 +104,12 @@
         $('inPin').value = '';
         msg(v ? 'PIN set' : 'PIN cleared', 'ok'); refresh();
     };
+    $('bTok').onclick = async () => {
+        const v = $('inTok').value;
+        await call('/control/config', { eagleToken: v });
+        $('inTok').value = '';
+        msg(v ? 'Eagle API token set' : 'Eagle API token cleared', 'ok');
+    };
     $('bPinClear').onclick = async () => {
         await call('/control/config', { pin: '' });
         $('inPin').value = '';

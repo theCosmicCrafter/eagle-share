@@ -11,6 +11,8 @@ local network — an Eagle-style web gallery served straight out of the app.
 - Click the plugin in Eagle's plugin panel to open the control window:
   **Start sharing** flips a live web gallery on your LAN
 - Browse by folders, tags, and search; tap any image for full-size + download
+- Two-way: drag-and-drop files onto the gallery to import them into the host
+  vault through Eagle's local API (requires a PIN — uploads stay off when open)
 - QR code + copyable URL for phones/tablets
 - Adjustable port and optional PIN — all inside the panel
 - Follows library switches; re-indexes automatically when Eagle modifies the vault
@@ -46,6 +48,11 @@ machine's LAN address automatically; nothing to configure.
 - Loopback-only control channel; every request (reads too) requires the
   per-installation secret token from `.ctrl-token` plus a loopback Host/Origin
   — a fixed header alone is never enough
+- PIN stored only as a PBKDF2 hash; sessions are HMAC-signed, expiring tokens
+  tied to the PIN version (changing the PIN revokes every session); failed
+  logins are throttled (5 tries / 10 min → 15 min block) and logged
+- Persistent IP/CIDR blocklist with loopback lockout prevention; state-changing
+  requests must be same-origin when a browser Origin is present
 - Library index caches are isolated per library (content-addressed filename +
   validated library id inside); foreign caches are pruned and stale data is
   never served while the correct index is being built

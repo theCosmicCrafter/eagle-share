@@ -1,6 +1,7 @@
 // LAN Gallery — zero-dependency Node gallery server.
 // Runs inside the Eagle plugin (serviceMode) or standalone via `node server.js`.
 'use strict';
+/* eslint-disable no-control-regex */
 
 const http = require('http');
 const fs = require('fs');
@@ -67,6 +68,29 @@ function descendants(fid, fmap) {
     return ids;
 }
 
+
+// ---------- PIN hashing (shared by gallery and plugin service) ----------
+const PBKDF2_ITERATIONS = 100000;
+function safeEqualStr(a, b) {
+    const ba = Buffer.from(String(a)), bb = Buffer.from(String(b));
+    if (ba.length !== bb.length) return false;
+    try { return crypto.timingSafeEqual(ba, bb); } catch (e) { return false; }
+}
+function hashPin(pin) {
+    const salt = crypto.randomBytes(16).toString('base64url');
+    const digest = crypto.pbkdf2Sync(String(pin), salt, PBKDF2_ITERATIONS, 32, 'sha256').toString('base64url');
+    return 'pbkdf2$sha256$' + PBKDF2_ITERATIONS + '$' + salt + '$' + digest;
+}
+function verifyPinHash(pin, stored) {
+    const parts = String(stored || '').split('$');
+    if (parts.length !== 5 || parts[0] !== 'pbkdf2') return false;
+    const [, algo, it, salt, expected] = parts;
+    try {
+        const actual = crypto.pbkdf2Sync(String(pin), salt, Number(it), 32, algo).toString('base64url');
+        return safeEqualStr(actual, expected);
+    } catch (e) { return false; }
+}
+
 function createGallery(opts) {
     const state = {
         items: new Map(), folders: [], fmap: {},
@@ -75,8 +99,11 @@ function createGallery(opts) {
     };
     const cfg = {
         port: opts.port || 8321,
-        pin: opts.pin || '',
+        pinHash: '',
+        blocked: [],
         dataDir: opts.dataDir || process.cwd(),
+        eagleApiBase: opts.eagleApiBase || process.env.EAGLE_BASE_URL || 'http://localhost:41595',
+        eagleToken: opts.eagleToken || process.env.EAGLE_TOKEN || '',
         getLibraryPath: opts.getLibraryPath || (() => opts.libraryPath),
     };
     // Cache files are isolated per library: the filename and the payload both
@@ -84,9 +111,30 @@ function createGallery(opts) {
     // cache written for one library can never be served for another.
     let server = null, watchTimer = null, rescanTimer = null, lastRescan = 0;
 
+    // Per-installation secret backing the library id HMAC and auth tokens.
+    // Provided by the plugin service (its control credential); standalone runs
+    // generate an ephemeral one.
+    const secret = (typeof opts.secret === 'string' && opts.secret.length >= 32)
+        ? opts.secret
+        : crypto.randomBytes(24).toString('hex');
+
+    // Path comparison key, ported from eagle-media-preview-server: Eagle
+    // reports the same library with or without a trailing separator, and
+    // macOS/Windows filesystems are case-insensitive by default — normalize
+    // per platform instead of lowercasing everywhere (wrong on Linux).
+    function libraryPathKey(p) {
+        const trimmed = String(p || '').trim().replace(/[\\/]+$/, '');
+        if (!trimmed) return '';
+        const seps = process.platform === 'win32' ? trimmed.replace(/\//g, '\\') : trimmed;
+        return (process.platform === 'darwin' || process.platform === 'win32') ? seps.toLowerCase() : seps;
+    }
+
+    // Opaque, per-install id: keyed HMAC means the cache filename reveals
+    // nothing about the library path and cannot be precomputed by anyone
+    // without the installation secret.
     function libraryId(libPath) {
-        const norm = path.resolve(String(libPath || '')).toLowerCase();
-        return crypto.createHash('sha256').update(norm).digest('hex').slice(0, 24);
+        const key = libraryPathKey(path.resolve(String(libPath || '')));
+        return crypto.createHmac('sha256', secret).update(key).digest('hex').slice(0, 24);
     }
     function cacheFileFor(id) { return path.join(cfg.dataDir, 'index_cache_' + id + '.json'); }
     const cacheFile = () => cacheFileFor(libraryId(state.libraryPath));
@@ -200,23 +248,124 @@ function createGallery(opts) {
     }
 
     // ---------- auth ----------
-    const pinHash = () => crypto.createHash('sha256').update(cfg.pin).digest('hex');
-    function hasPin() { return !!cfg.pin; }
+    // Patterns adapted from eagle-media-preview-server (store-approved):
+    // PIN is never stored or compared in plaintext — only a PBKDF2 hash.
+    // Sessions are HMAC-signed, expiring tokens tied to the PIN version, so
+    // changing the PIN invalidates every outstanding session.
+    const SESSION_MAX_AGE_MS = 7 * 24 * 3600 * 1000;
+    const verifyPin = verifyPinHash;
+    // migrate plaintext opts.pin -> hash; plaintext never at rest beyond this
+    cfg.pinHash = typeof opts.pinHash === 'string' && opts.pinHash ? opts.pinHash
+        : (opts.pin ? hashPin(opts.pin) : '');
+    function setPin(pin) { cfg.pinHash = pin ? hashPin(pin) : ''; }
+    function hasPin() { return !!cfg.pinHash; }
+    // session tokens are keyed on the install secret and versioned by the PIN
+    // hash, so a PIN change revokes everything implicitly
+    function pinVersion() { return crypto.createHash('sha256').update(cfg.pinHash).digest('hex').slice(0, 16); }
+    function sessionSig(payload) { return crypto.createHmac('sha256', secret).update(payload).digest('base64url'); }
+    function makeSession() {
+        const payload = Buffer.from(JSON.stringify({ e: Date.now() + SESSION_MAX_AGE_MS, v: pinVersion() })).toString('base64url');
+        return payload + '.' + sessionSig(payload);
+    }
+    function verifySession(token) {
+        const parts = String(token || '').split('.');
+        if (parts.length !== 2) return false;
+        if (!safeEqualStr(sessionSig(parts[0]), parts[1])) return false;
+        try {
+            const s = JSON.parse(Buffer.from(parts[0], 'base64url').toString('utf8'));
+            if (!Number.isFinite(s.e) || s.e <= Date.now()) return false;
+            return s.v === pinVersion();
+        } catch (e) { return false; }
+    }
     function authed(req) {
         if (!hasPin()) return true;
         const c = req.headers.cookie || '';
-        const m = c.match(/(?:^|;\s*)esh=([0-9a-f]{64})/);
-        if (m) {
-            try {
-                return crypto.timingSafeEqual(Buffer.from(m[1], 'hex'), Buffer.from(pinHash(), 'hex'));
-            } catch (e) { return false; }
-        }
+        const m = c.match(/(?:^|;\s*)esh=([A-Za-z0-9_\-\.]+)/);
+        if (m && verifySession(m[1])) return true;
         const u = new URL(req.url, 'http://x');
-        return u.searchParams.get('pin') === cfg.pin;
+        const qp = u.searchParams.get('pin');
+        return qp !== null && verifyPin(qp, cfg.pinHash);
     }
     function isLocal(req) {
         const a = req.socket.remoteAddress || '';
         return a === '127.0.0.1' || a === '::1' || a === '::ffff:127.0.0.1';
+    }
+
+    // failed-PIN throttling: 5 failures inside 10 minutes blocks the client
+    // IP for 15 minutes — a 4-6 digit PIN is otherwise trivially brute-forced
+    // over the LAN
+    const LOGIN_WINDOW_MS = 10 * 60 * 1000, LOGIN_MAX_FAILS = 5, LOGIN_BLOCK_MS = 15 * 60 * 1000;
+    const loginFails = new Map();
+    function clientIp(req) {
+        return String(req.socket.remoteAddress || '').replace(/^::ffff:(\d+\.\d+\.\d+\.\d+)$/, '$1');
+    }
+    function loginBlocked(ip) {
+        const f = loginFails.get(ip);
+        return !!(f && f.blockedUntil && f.blockedUntil > Date.now());
+    }
+    function recordLoginFail(ip) {
+        const now = Date.now();
+        let f = loginFails.get(ip);
+        if (!f || now - f.firstAt > LOGIN_WINDOW_MS) f = { count: 0, firstAt: now, blockedUntil: 0 };
+        f.count++;
+        if (f.count >= LOGIN_MAX_FAILS) f.blockedUntil = now + LOGIN_BLOCK_MS;
+        loginFails.set(ip, f);
+        accessLog('login_fail', { ip, count: f.count });
+    }
+    function recordLoginSuccess(ip) { loginFails.delete(ip); }
+
+    // persistent IP/CIDR blocklist (cfg.blocked); loopback entries refused so
+    // the host machine can never lock itself out
+    const { BlockList, isIP } = require('net');
+    function normalizeBlocked(entry) {
+        const text = String(entry || '').trim().toLowerCase();
+        const [addr, prefix, extra] = text.split('/');
+        if (!addr || extra !== undefined || !isIP(addr)) return null;
+        const family = isIP(addr);
+        const maxPrefix = family === 4 ? 32 : 128;
+        const p = prefix === undefined ? maxPrefix : Number(prefix);
+        if (!Number.isInteger(p) || p < 0 || p > maxPrefix) return null;
+        if (family === 4 && (p <= 8 || addr.startsWith('127.'))) return null;
+        if (family === 6 && (addr === '::1' || p === 0)) return null;
+        return { addr, prefix: p, family };
+    }
+    let blockMatcher = null;
+    function rebuildBlocklist() {
+        const entries = Array.isArray(cfg.blocked) ? cfg.blocked : [];
+        const list = new BlockList();
+        let n = 0;
+        for (const e of entries) {
+            const b = normalizeBlocked(e);
+            if (!b) continue;
+            const type = b.family === 6 ? 'ipv6' : 'ipv4';
+            if (b.prefix === (b.family === 4 ? 32 : 128)) list.addAddress(b.addr, type);
+            else list.addSubnet(b.addr, b.prefix, type);
+            n++;
+        }
+        blockMatcher = n ? (ip) => {
+            const fam = isIP(ip);
+            return fam ? list.check(ip, fam === 6 ? 'ipv6' : 'ipv4') : false;
+        } : null;
+    }
+    cfg.blocked = Array.isArray(opts.blocked) ? opts.blocked : [];
+    rebuildBlocklist();
+
+    // privacy-preserving access log: auth failures and uploads, never file names
+    function accessLog(event, fields) {
+        try {
+            const line = JSON.stringify(Object.assign({ t: new Date().toISOString(), event }, fields || {})) + '\n';
+            fs.appendFile(path.join(cfg.dataDir, 'access.log'), line, () => {});
+        } catch (e) {}
+    }
+
+    // state-changing requests from a browser must be same-origin: an attacker
+    // page always carries its own Origin, which never matches our Host
+    function originOK(req) {
+        const origin = req.headers.origin;
+        if (!origin || origin === 'null') return true;
+        try {
+            return new URL(origin).host.toLowerCase() === String(req.headers.host || '').toLowerCase();
+        } catch (e) { return false; }
     }
 
     // ---------- responses ----------
@@ -263,6 +412,113 @@ function createGallery(opts) {
     function serveGallery(res) {
         sendFile(res, path.join(__dirname, 'gallery.html'));
     }
+
+    // ---------- upload (two-way: LAN device -> host vault) ----------
+    // Design adapted from eagle-media-preview-server's upload.cts: stream to a
+    // random temp file, hand the path to Eagle's local REST API
+    // (/api/v2/item/add), keep the file briefly because Eagle may still be
+    // reading it after answering.
+    const MAX_UPLOAD_BYTES = 2 * 1024 * 1024 * 1024;
+    const UPLOAD_IDLE_TIMEOUT_MS = 60 * 1000;
+    const UPLOAD_RETENTION_MS = 15 * 60 * 1000;
+    const uploadDir = () => path.join(os.tmpdir(), 'lan-gallery-uploads');
+
+    async function sweepUploads() {
+        try {
+            for (const f of await fsp.readdir(uploadDir())) {
+                try {
+                    const st = await fsp.stat(path.join(uploadDir(), f));
+                    if (Date.now() - st.mtimeMs >= UPLOAD_RETENTION_MS)
+                        await fsp.rm(path.join(uploadDir(), f), { force: true });
+                } catch (e) {}
+            }
+        } catch (e) {}
+    }
+
+    function parseUpload(u, req) {
+        const len = String(req.headers['content-length'] || '');
+        if (!/^\d+$/.test(len)) throw Object.assign(new Error('Content-Length required'), { status: 411 });
+        const size = Number(len);
+        if (size === 0) throw Object.assign(new Error('empty file'), { status: 400 });
+        if (size > MAX_UPLOAD_BYTES) throw Object.assign(new Error('file too large (max 2 GB)'), { status: 413 });
+        let name = String(u.searchParams.get('name') || '').split(/[\\/]/).pop()
+            .replace(/[\u0000-\u001f\u007f]/g, '').trim();
+        if (!name) throw Object.assign(new Error('file name required'), { status: 400 });
+        if (name.length > 255) throw Object.assign(new Error('file name too long'), { status: 400 });
+        const ext = path.extname(name);
+        const validExt = /^\.[A-Za-z0-9]{1,16}$/.test(ext) ? ext.toLowerCase() : '';
+        return {
+            ext: validExt,
+            name: (validExt ? name.slice(0, -ext.length).trim() : name) || name,
+            size,
+            folderId: String(u.searchParams.get('folderId') || '').trim(),
+            tags: u.searchParams.getAll('tag').map(t => String(t).trim()).filter(Boolean).slice(0, 20),
+        };
+    }
+
+    async function receiveUpload(req, ext) {
+        await fsp.mkdir(uploadDir(), { recursive: true, mode: 0o700 });
+        const fp = path.join(uploadDir(), crypto.randomBytes(16).toString('hex') + ext);
+        req.setTimeout(UPLOAD_IDLE_TIMEOUT_MS, () => req.destroy(Object.assign(new Error('upload stalled'), { status: 408 })));
+        try {
+            await require('stream/promises').pipeline(req, fs.createWriteStream(fp, { flags: 'wx', mode: 0o600 }));
+            return fp;
+        } catch (e) {
+            await fsp.rm(fp, { force: true }).catch(() => {});
+            throw e;
+        }
+    }
+
+    async function eagleApi(pathname, body) {
+        const url = new URL(cfg.eagleApiBase.replace(/\/+$/, '') + pathname);
+        if (cfg.eagleToken) url.searchParams.set('token', cfg.eagleToken);
+        const r = await fetch(url.toString(), {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(body),
+            signal: AbortSignal.timeout(30000),
+        });
+        const j = await r.json().catch(() => null);
+        if (!r.ok || !j || j.status !== 'success')
+            throw new Error((j && j.message) || ('Eagle API HTTP ' + r.status));
+        return j.data;
+    }
+
+    async function handleUpload(req, res, u) {
+        // uploads write into the host vault, so they always require a PIN
+        // session — with no PIN set, uploads stay off entirely
+        if (!hasPin()) return json(res, { error: 'uploads require a PIN — set one in the control panel' }, 403);
+        if (!authed(req)) return json(res, { error: 'auth', pinRequired: true }, 401);
+        let up;
+        try { up = parseUpload(u, req); }
+        catch (e) { return json(res, { error: e.message }, e.status || 400); }
+        sweepUploads();
+        const libBefore = libraryPathKey(state.libraryPath);
+        let fp;
+        try {
+            fp = await receiveUpload(req, up.ext);
+        } catch (e) {
+            accessLog('upload_fail', { ip: clientIp(req), reason: 'receive' });
+            return json(res, { error: 'unable to save upload' }, 500);
+        }
+        try {
+            // a library switch mid-upload must not put the file in the wrong vault
+            if (libraryPathKey(cfg.getLibraryPath() || '') !== libBefore)
+                throw new Error('library switched during upload');
+            const body = { path: fp, name: up.name };
+            if (up.folderId) body.folders = [up.folderId];
+            if (up.tags.length) body.tags = up.tags;
+            const added = await eagleApi('/api/v2/item/add', body);
+            accessLog('upload', { ip: clientIp(req), ext: up.ext.slice(1), size: up.size, itemId: added && added.id ? String(added.id) : '' });
+            // imported file should appear in the gallery promptly
+            setTimeout(() => { lastRescan = 0; rescan(); }, 4000);
+            json(res, { ok: true, name: up.name }, 201);
+        } catch (e) {
+            await fsp.rm(fp, { force: true }).catch(() => {});
+            accessLog('upload_fail', { ip: clientIp(req), reason: e.message.slice(0, 120) });
+            json(res, { error: 'import failed: ' + e.message }, 502);
+        }
+    }
     const LOGIN_PAGE = `<!DOCTYPE html><html><head><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1"><title>LAN Gallery</title><style>body{background:#1c1c1e;color:#eee;font-family:-apple-system,sans-serif;display:flex;align-items:center;justify-content:center;height:100vh;margin:0}form{background:#262628;padding:32px;border-radius:12px;text-align:center}input{padding:10px;border-radius:8px;border:1px solid #3a3a3d;background:#1c1c1e;color:#eee;font-size:16px;width:180px}button{margin-left:8px;padding:10px 20px;border:0;border-radius:8px;background:#4f8ef7;color:#fff;font-size:15px}.err{color:#f66;margin-top:12px;font-size:13px}</style></head><body><form method=POST action="/login"><h3>LAN Gallery</h3><input name=pin type=password placeholder=PIN autofocus><button>Open</button>{ERR}</form></body></html>`;
 
     async function route(req, res) {
@@ -274,13 +530,30 @@ function createGallery(opts) {
         // rebinding to the LAN — reject before anything else.
         if (!hostOK(req)) { res.writeHead(421); res.end('misdirected'); return; }
 
+        // persistent blocklist — checked before any route logic
+        if (blockMatcher && blockMatcher(clientIp(req))) { res.writeHead(403); res.end('blocked'); return; }
+
+        // every state-changing method must be same-origin when a browser
+        // Origin is present — cross-origin pages can never write
+        if (!['GET', 'HEAD', 'OPTIONS'].includes(req.method) && !originOK(req)) {
+            res.writeHead(403); res.end('forbidden origin'); return;
+        }
+
         if (p === '/login' && req.method === 'POST') {
+            const ip = clientIp(req);
+            if (loginBlocked(ip)) {
+                res.writeHead(429, { 'Content-Type': 'text/html' });
+                res.end(LOGIN_PAGE.replace('{ERR}', '<div class=err>Too many attempts — try again later</div>'));
+                return;
+            }
             readBody(req, res, body => {
                 const pin = new URLSearchParams(body).get('pin') || '';
-                if (pin === cfg.pin) {
-                    res.writeHead(302, { 'Set-Cookie': 'esh=' + pinHash() + '; Path=/; HttpOnly; SameSite=Lax', Location: '/' });
+                if (hasPin() && verifyPin(pin, cfg.pinHash)) {
+                    recordLoginSuccess(ip);
+                    res.writeHead(302, { 'Set-Cookie': 'esh=' + makeSession() + '; Path=/; HttpOnly; SameSite=Lax', Location: '/' });
                     res.end();
                 } else {
+                    recordLoginFail(ip);
                     res.writeHead(401, { 'Content-Type': 'text/html' });
                     res.end(LOGIN_PAGE.replace('{ERR}', '<div class=err>Wrong PIN</div>'));
                 }
@@ -361,17 +634,24 @@ function createGallery(opts) {
                 readBody(req, res, async body => {
                     try {
                         const j = JSON.parse(body || '{}');
-                        if (typeof j.pin === 'string') cfg.pin = j.pin;
+                        if (typeof j.pin === 'string') setPin(j.pin);
+                        if (Array.isArray(j.blocked)) { cfg.blocked = j.blocked.map(String); rebuildBlocklist(); }
                         if (typeof j.port === 'number' && j.port !== cfg.port && j.port > 0 && j.port < 65536) {
                             cfg.port = j.port;
                             if (server) { await stop(); await start(); }
                         }
-                        if (opts.onConfig) opts.onConfig({ port: cfg.port, pin: cfg.pin });
+                        if (opts.onConfig) opts.onConfig({ port: cfg.port, pinHash: cfg.pinHash, blocked: cfg.blocked });
                         json(res, { ok: true, port: cfg.port, pinSet: hasPin() });
                     } catch (e) { json(res, { error: e.message }, 400); }
                 });
                 return;
             }
+        }
+
+        if (p === '/api/upload') {
+            if (req.method !== 'POST') return json(res, { error: 'method' }, 405);
+            await handleUpload(req, res, u);
+            return;
         }
 
         const m = p.match(/^\/(thumb|img|dl)\/([A-Za-z0-9]+)$/);
@@ -431,10 +711,10 @@ function createGallery(opts) {
         };
     }
 
-    return { start, stop, status, rescan, cfg };
+    return { start, stop, status, rescan, cfg, setPin, verifyPin: (pin) => verifyPin(pin, cfg.pinHash) };
 }
 
-module.exports = { createGallery, lanIP };
+module.exports = { createGallery, lanIP, hashPin, verifyPinHash };
 
 if (require.main === module) {
     const libPath = process.argv[2];
