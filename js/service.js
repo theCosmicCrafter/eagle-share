@@ -57,7 +57,7 @@ function ensureToken() {
     const cand = crypto.randomBytes(24).toString('hex');
     let fd = null;
     try {
-        fd = fs.openSync(tokenPath(), 'wx');
+        fd = fs.openSync(tokenPath(), 'wx', 0o600);
         fs.writeSync(fd, cand);
         fs.closeSync(fd); fd = null;
         cfg.ctrlToken = cand;

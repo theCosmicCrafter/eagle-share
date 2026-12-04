@@ -279,12 +279,11 @@ function createGallery(opts) {
     }
     function authed(req) {
         if (!hasPin()) return true;
+        // session cookie only — the review criteria flag credentials in URLs,
+        // so there is deliberately no ?pin= fallback
         const c = req.headers.cookie || '';
         const m = c.match(/(?:^|;\s*)esh=([A-Za-z0-9_\-\.]+)/);
-        if (m && verifySession(m[1])) return true;
-        const u = new URL(req.url, 'http://x');
-        const qp = u.searchParams.get('pin');
-        return qp !== null && verifyPin(qp, cfg.pinHash);
+        return !!(m && verifySession(m[1]));
     }
     function isLocal(req) {
         const a = req.socket.remoteAddress || '';
@@ -305,6 +304,11 @@ function createGallery(opts) {
     }
     function recordLoginFail(ip) {
         const now = Date.now();
+        // bound memory: drop stale entries once the map grows past a LAN's scale
+        if (loginFails.size > 500) {
+            for (const [k, v] of loginFails)
+                if ((!v.blockedUntil || v.blockedUntil < now) && now - v.firstAt > LOGIN_WINDOW_MS) loginFails.delete(k);
+        }
         let f = loginFails.get(ip);
         if (!f || now - f.firstAt > LOGIN_WINDOW_MS) f = { count: 0, firstAt: now, blockedUntil: 0 };
         f.count++;
@@ -622,6 +626,7 @@ function createGallery(opts) {
         }
 
         if (p === '/api/rescan') {
+            if (req.method !== 'POST') return json(res, { error: 'method' }, 405);
             if (Date.now() - lastRescan < 30000)
                 return json(res, { ok: true, throttled: true, scanning: state.scanning });
             lastRescan = Date.now();
@@ -630,9 +635,12 @@ function createGallery(opts) {
         }
 
         if (p === '/api/config') {
-            // config writes require a PIN session (or a genuinely local client);
-            // with no PIN there is no legitimate network writer — the panel
-            // uses the loopback control plane instead
+            // the PIN is the only credential, so it must never be changeable
+            // by the people it gates: a viewer who knows the PIN could
+            // otherwise clear it and open the vault to the whole LAN. Writes
+            // are loopback-only (the host machine); reads stay PIN-gated.
+            if (req.method !== 'GET' && !isLocal(req))
+                return json(res, { error: 'configuration is host-only' }, 403);
             if (!isLocal(req) && !(hasPin() && authed(req)))
                 return json(res, { error: 'forbidden' }, 403);
             if (req.method === 'GET') return json(res, { port: cfg.port, pinSet: hasPin(), enabled: true });

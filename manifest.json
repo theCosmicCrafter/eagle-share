@@ -5,7 +5,13 @@
     "arch": "all",
     "name": "LAN Gallery",
     "logo": "/logo.png",
-    "keywords": ["share", "lan", "gallery", "network", "web"],
+    "keywords": [
+        "share",
+        "lan",
+        "gallery",
+        "network",
+        "web"
+    ],
     "devTools": false,
     "main": {
         "serviceMode": true,
@@ -20,5 +26,6 @@
         "frame": false,
         "vibrancy": true,
         "opacity": 1
-    }
+    },
+    "description": "Share your library as a local-network web gallery — browse, search, and download from any device, and drop files back into the vault."
 }

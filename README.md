@@ -53,6 +53,9 @@ machine's LAN address automatically; nothing to configure.
   logins are throttled (5 tries / 10 min → 15 min block) and logged
 - Persistent IP/CIDR blocklist with loopback lockout prevention; state-changing
   requests must be same-origin when a browser Origin is present
+- Configuration writes (PIN, port, blocklist) are loopback-only — a viewer who
+  knows the PIN can never change the PIN or open the vault wider; no
+  credentials ever appear in URLs
 - Library index caches are isolated per library (content-addressed filename +
   validated library id inside); foreign caches are pruned and stale data is
   never served while the correct index is being built

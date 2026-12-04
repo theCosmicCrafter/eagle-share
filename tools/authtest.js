@@ -102,8 +102,13 @@ async function startGallery(port, dataDir, lib, extra = {}) {
     r = await req(8401, 'POST', '/api/config', {
         headers: { Cookie: cookie, Origin: 'http://' + lanIP() + ':8401', 'Content-Type': 'application/json' }, body: '{}',
     });
-    assert.strictEqual(r.code, 200, 'same-origin POST accepted, got ' + r.code);
-    console.log('ok: same-origin POST accepted');
+    // config writes are host-only: even a valid PIN session on the network
+    // cannot change the PIN or port (otherwise a viewer could clear the PIN)
+    assert.strictEqual(r.code, 403, 'network config write refused even with valid session, got ' + r.code);
+    console.log('ok: config writes are host-only even for authenticated viewers');
+    r = await req(8401, 'GET', '/api/config', { headers: { Cookie: cookie } });
+    assert.strictEqual(r.code, 200, 'config read with session accepted, got ' + r.code);
+    console.log('ok: same-origin authenticated reads accepted');
 
     // --- upload two-way ---
     r = await req(8401, 'POST', '/api/upload?name=' + encodeURIComponent('phone photo.heic'), {
