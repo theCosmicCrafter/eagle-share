@@ -72,7 +72,11 @@ function saveConfig() {
     try {
         const out = Object.assign({}, cfg);
         delete out.ctrlToken;   // credential stays in .ctrl-token only
-        fs.writeFileSync(configPath(), JSON.stringify(out, null, 2));
+        // atomic write: the service and panel contexts can save concurrently,
+        // and a torn config would silently reset the PIN and port
+        const tmp = configPath() + '.tmp';
+        fs.writeFileSync(tmp, JSON.stringify(out, null, 2));
+        fs.renameSync(tmp, configPath());
     } catch (e) {}
 }
 
