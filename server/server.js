@@ -1,4 +1,4 @@
-// Eagle Share — zero-dependency Node gallery server.
+// LAN Gallery — zero-dependency Node gallery server.
 // Runs inside the Eagle plugin (serviceMode) or standalone via `node server.js`.
 'use strict';
 
@@ -79,8 +79,17 @@ function createGallery(opts) {
         dataDir: opts.dataDir || process.cwd(),
         getLibraryPath: opts.getLibraryPath || (() => opts.libraryPath),
     };
-    const cacheFile = path.join(cfg.dataDir, 'index_cache.json');
+    // Cache files are isolated per library: the filename and the payload both
+    // carry a stable identifier derived from the resolved library path, so a
+    // cache written for one library can never be served for another.
     let server = null, watchTimer = null, rescanTimer = null, lastRescan = 0;
+
+    function libraryId(libPath) {
+        const norm = path.resolve(String(libPath || '')).toLowerCase();
+        return crypto.createHash('sha256').update(norm).digest('hex').slice(0, 24);
+    }
+    function cacheFileFor(id) { return path.join(cfg.dataDir, 'index_cache_' + id + '.json'); }
+    const cacheFile = () => cacheFileFor(libraryId(state.libraryPath));
 
     async function loadFolderTree() {
         try { return (await readJSON(path.join(lib(''), 'metadata.json'))).folders || []; }
@@ -135,14 +144,22 @@ function createGallery(opts) {
             state.items = items; state.folders = folders;
             state.fmap = folderMap(folders);
             try {
-                await fsp.writeFile(cacheFile, JSON.stringify({ items: [...items.values()] }));
+                await fsp.writeFile(cacheFile(), JSON.stringify({
+                    libraryId: libraryId(state.libraryPath),
+                    libraryPath: path.resolve(state.libraryPath),
+                    items: [...items.values()],
+                }));
             } catch (e) {}
         } finally { state.scanning = false; }
     }
 
     async function loadCache() {
         try {
-            const data = JSON.parse(stripBOM(await fsp.readFile(cacheFile, 'utf8')));
+            const data = JSON.parse(stripBOM(await fsp.readFile(cacheFile(), 'utf8')));
+            // validate provenance: a cache is only ever served for the exact
+            // library that wrote it — never across a library switch
+            if (!data || data.libraryId !== libraryId(state.libraryPath)) return false;
+            if (path.resolve(String(data.libraryPath || '')) !== path.resolve(state.libraryPath)) return false;
             state.items = new Map((data.items || []).map(it => [it.id, it]));
             state.folders = await loadFolderTree();
             state.fmap = folderMap(state.folders);
@@ -153,9 +170,22 @@ function createGallery(opts) {
     function needRescan() {
         try {
             const mt = fs.statSync(lib('mtime.json')).mtimeMs;
-            const ct = fs.statSync(cacheFile).mtimeMs;
+            const ct = fs.statSync(cacheFile()).mtimeMs;
             return mt > ct;
         } catch (e) { return true; }
+    }
+
+    // Drop every index_cache*.json that does not belong to the current
+    // library so stale per-library caches never survive a switch.
+    async function pruneForeignCaches() {
+        try {
+            const keep = path.basename(cacheFile());
+            for (const f of await fsp.readdir(cfg.dataDir)) {
+                if (/^index_cache.*\.json$/.test(f) && f !== keep) {
+                    try { await fsp.unlink(path.join(cfg.dataDir, f)); } catch (e) {}
+                }
+            }
+        } catch (e) {}
     }
 
     function watchLibrary() {
@@ -233,7 +263,7 @@ function createGallery(opts) {
     function serveGallery(res) {
         sendFile(res, path.join(__dirname, 'gallery.html'));
     }
-    const LOGIN_PAGE = `<!DOCTYPE html><html><head><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1"><title>Eagle Share</title><style>body{background:#1c1c1e;color:#eee;font-family:-apple-system,sans-serif;display:flex;align-items:center;justify-content:center;height:100vh;margin:0}form{background:#262628;padding:32px;border-radius:12px;text-align:center}input{padding:10px;border-radius:8px;border:1px solid #3a3a3d;background:#1c1c1e;color:#eee;font-size:16px;width:180px}button{margin-left:8px;padding:10px 20px;border:0;border-radius:8px;background:#4f8ef7;color:#fff;font-size:15px}.err{color:#f66;margin-top:12px;font-size:13px}</style></head><body><form method=POST action="/login"><h3>Eagle Share</h3><input name=pin type=password placeholder=PIN autofocus><button>Open</button>{ERR}</form></body></html>`;
+    const LOGIN_PAGE = `<!DOCTYPE html><html><head><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1"><title>LAN Gallery</title><style>body{background:#1c1c1e;color:#eee;font-family:-apple-system,sans-serif;display:flex;align-items:center;justify-content:center;height:100vh;margin:0}form{background:#262628;padding:32px;border-radius:12px;text-align:center}input{padding:10px;border-radius:8px;border:1px solid #3a3a3d;background:#1c1c1e;color:#eee;font-size:16px;width:180px}button{margin-left:8px;padding:10px 20px;border:0;border-radius:8px;background:#4f8ef7;color:#fff;font-size:15px}.err{color:#f66;margin-top:12px;font-size:13px}</style></head><body><form method=POST action="/login"><h3>LAN Gallery</h3><input name=pin type=password placeholder=PIN autofocus><button>Open</button>{ERR}</form></body></html>`;
 
     async function route(req, res) {
         const u = new URL(req.url, 'http://x');
@@ -367,6 +397,10 @@ function createGallery(opts) {
         if (server) return { already: true };
         state.libraryPath = cfg.getLibraryPath();
         if (!state.libraryPath) throw new Error('no library path');
+        // Never serve a previous library's index: wipe in-memory state first,
+        // then repopulate only from a validated same-library cache or a scan.
+        state.items = new Map(); state.folders = []; state.fmap = {};
+        await pruneForeignCaches();
         const had = await loadCache();
         const bound = lanIP();
         server = http.createServer((req, res) => {
@@ -377,6 +411,7 @@ function createGallery(opts) {
             server.listen(cfg.port, bound, () => { server.off('error', reject); resolve(); });
         });
         state.running = true; state.startedAt = Date.now();
+        if (!had) state.items = new Map();  // no valid cache: serve nothing until the scan lands
         if (!had || needRescan()) rescan();
         watchLibrary();
         return { url: 'http://' + bound + ':' + cfg.port, cached: had };

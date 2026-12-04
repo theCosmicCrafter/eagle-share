@@ -3,3 +3,4 @@ config.json
 window-state.json
 *.eagleplugin
 node_modules/
+.ctrl-token

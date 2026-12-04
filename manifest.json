@@ -1,9 +1,9 @@
 {
     "id": "37079b27-353b-4ef6-b22f-7c11dd645e23",
-    "version": "1.0.0",
+    "version": "1.1.0",
     "platform": "all",
     "arch": "all",
-    "name": "Eagle Share",
+    "name": "LAN Gallery",
     "logo": "/logo.png",
     "keywords": ["share", "lan", "gallery", "network", "web"],
     "devTools": false,

@@ -1,6 +1,6 @@
-# Eagle Share
+# LAN Gallery
 
-![Eagle Share](docs/cover.png)
+![LAN Gallery](docs/cover.png)
 
 An Eagle plugin that makes your open library browsable from any device on your
 local network — an Eagle-style web gallery served straight out of the app.
@@ -19,7 +19,7 @@ local network — an Eagle-style web gallery served straight out of the app.
 
 1. Eagle → plugin panel → install the `.eagleplugin` file (or drop this folder
    into `Eagle/Plugins/`)
-2. Restart Eagle — "Eagle Share" appears in the plugin list
+2. Restart Eagle — "LAN Gallery" appears in the plugin list
 3. Click it → **Start sharing**
 4. One-time Windows Firewall prompt may appear — allow on **Private networks**
 
@@ -43,9 +43,20 @@ machine's LAN address automatically; nothing to configure.
   changes disabled over the network when no PIN is set
 - `nosniff` + `default-src 'none'` on all file responses (SVG can't run script
   in the gallery origin)
-- Loopback-only control channel; writes require a header cross-origin pages
-  cannot set
+- Loopback-only control channel; every request (reads too) requires the
+  per-installation secret token from `.ctrl-token` plus a loopback Host/Origin
+  — a fixed header alone is never enough
+- Library index caches are isolated per library (content-addressed filename +
+  validated library id inside); foreign caches are pruned and stale data is
+  never served while the correct index is being built
 - Rescan throttled; request bodies capped; no telemetry, no outbound calls
+
+## Building the package
+
+`python tools/pack.py` produces `LAN Gallery.eagleplugin` — a ZIP with only
+the required runtime resources, verified to contain no nested installers or
+leftover config/cache files. `node tools/selftest.js` runs the cache-isolation
+regression tests.
 
 ## Requirements
 

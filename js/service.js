@@ -1,4 +1,4 @@
-// Eagle Share — service context.
+// LAN Gallery — service context.
 // Owns: config.json, the gallery server (via server/server.js), and a
 // loopback-only control plane the panel (and nothing else) talks to.
 // Runs headless in serviceMode; also runs inside the panel window where it
@@ -8,6 +8,7 @@
 const fs = require('fs');
 const path = require('path');
 const http = require('http');
+const crypto = require('crypto');
 const { createGallery, lanIP } = require('../server/server.js');
 
 const CTRL_PORT = 8320;
@@ -19,12 +20,52 @@ let libPath = null;
 
 function configPath() { return path.join(pluginDir || process.cwd(), 'config.json'); }
 
+function tokenPath() { return path.join(pluginDir || process.cwd(), '.ctrl-token'); }
+
 function loadConfig() {
     try { Object.assign(cfg, JSON.parse(fs.readFileSync(configPath(), 'utf8'))); }
     catch (e) {}
+    // Unpredictable per-installation control credential. Lives only in the
+    // .ctrl-token file on disk (never in config.json, never served over HTTP)
+    // and is required on every control-plane request. Both the service
+    // context and the panel read the same file, so they share it; an
+    // attacker-controlled web page cannot know it.
+    ensureToken();
+    // hand it to panel.js running in this same JS realm (the panel page
+    // includes js/service.js as a script tag)
+    try { globalThis.ES_CTRL_TOKEN = cfg.ctrlToken; } catch (e) {}
 }
+
+function validToken(t) { return typeof t === 'string' && t.length >= 32; }
+
+function ensureToken() {
+    if (validToken(cfg.ctrlToken)) return;
+    try {
+        const t = fs.readFileSync(tokenPath(), 'utf8').trim();
+        if (validToken(t)) { cfg.ctrlToken = t; return; }
+    } catch (e) {}
+    // atomic create-or-fail: if the service context and the panel bootstrap
+    // race each other, exactly one wins and the loser adopts the winner's token
+    const cand = crypto.randomBytes(24).toString('hex');
+    let fd = null;
+    try {
+        fd = fs.openSync(tokenPath(), 'wx');
+        fs.writeSync(fd, cand);
+        fs.closeSync(fd); fd = null;
+        cfg.ctrlToken = cand;
+    } catch (e) {
+        if (fd !== null) { try { fs.closeSync(fd); } catch (_) {} }
+        try { cfg.ctrlToken = fs.readFileSync(tokenPath(), 'utf8').trim(); }
+        catch (_) { cfg.ctrlToken = cand; }
+    }
+}
+
 function saveConfig() {
-    try { fs.writeFileSync(configPath(), JSON.stringify(cfg, null, 2)); } catch (e) {}
+    try {
+        const out = Object.assign({}, cfg);
+        delete out.ctrlToken;   // credential stays in .ctrl-token only
+        fs.writeFileSync(configPath(), JSON.stringify(out, null, 2));
+    } catch (e) {}
 }
 
 function getLibraryPath() {
@@ -112,18 +153,43 @@ function statusPayload() {
     };
 }
 
+function tokenOK(req) {
+    const t = req.headers['x-es-ctrl-token'];
+    if (typeof t !== 'string' || t.length !== cfg.ctrlToken.length) return false;
+    try { return crypto.timingSafeEqual(Buffer.from(t), Buffer.from(cfg.ctrlToken)); }
+    catch (e) { return false; }
+}
+
+function ctrlAuth(req) {
+    // Host allowlist: the control plane is loopback-only. A DNS-rebinding
+    // attack arrives with the attacker's hostname in Host — reject anything
+    // that is not literal loopback before any other processing.
+    const host = String(req.headers.host || '').replace(/^\[|\](:\d+)?$/g, '').split(':')[0].toLowerCase();
+    if (host !== '127.0.0.1' && host !== 'localhost' && host !== '::1') return false;
+    // Origin: the plugin panel sends no Origin (or 'null'); browsers on an
+    // attacker page send the attacker origin — reject any foreign value.
+    const origin = req.headers.origin;
+    if (origin && origin !== 'null') {
+        try {
+            const oh = new URL(origin).hostname.toLowerCase();
+            if (oh !== '127.0.0.1' && oh !== 'localhost' && oh !== '::1') return false;
+        } catch (e) { return false; }
+    }
+    // custom header (forces a CORS preflight we never grant) plus the
+    // unpredictable installation token — required on every request, GET too
+    if (req.headers['x-es-ctrl'] !== '1') return false;
+    return tokenOK(req);
+}
+
 function ctrlRoute(req, res) {
     const send = (o, c) => {
         res.writeHead(c || 200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
         res.end(JSON.stringify(o));
     };
+    if (!ctrlAuth(req)) return send({ error: 'forbidden' }, 403);
     const u = new URL(req.url, 'http://x');
     if (req.method === 'GET' && u.pathname === '/control/status') return send(statusPayload());
     if (req.method === 'POST') {
-        // anti-drive-by: any web page on this machine could otherwise POST
-        // here cross-origin. Requiring a custom header forces a CORS preflight
-        // we never grant — only the plugin panel can write.
-        if (req.headers['x-es-ctrl'] !== '1') return send({ error: 'forbidden' }, 403);
         let body = '', n = 0;
         req.on('data', d => {
             n += d.length;
