@@ -56,7 +56,7 @@ const { createGallery, lanIP } = require('../server/server.js');
     t('gallery html is no-store', html.headers['cache-control'] === 'no-store');
 
     await g.stop();
-    fs.rmSync(tmp, { recursive: true, force: true });
+    fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
     console.log(pass ? '\nALL SERVING TESTS PASSED' : '\nSOME TESTS FAILED');
     process.exit(pass ? 0 : 1);
 })().catch(e => { console.error('FAIL', e.message); process.exit(1); });

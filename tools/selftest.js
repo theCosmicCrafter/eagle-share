@@ -98,6 +98,6 @@ function get(port, p, host) {
     console.log('ok: tampered cache (wrong libraryId) is not served');
     await g.stop();
 
-    fs.rmSync(tmp, { recursive: true, force: true });
+    fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
     console.log('\nALL CACHE-ISOLATION TESTS PASSED');
 })().catch(e => { console.error('FAIL:', e.message); process.exit(1); });
