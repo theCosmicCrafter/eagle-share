@@ -1,0 +1,38 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    strategy:
+      matrix:
+        os: [windows-latest, macos-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: Syntax-check all plugin JS
+        run: |
+          node --check server/server.js
+          node --check js/service.js
+          node --check js/panel.js
+          node --check tools/selftest.js
+          node --check tools/authtest.js
+      - name: Validate manifest is well-formed UTF-8 JSON
+        run: node -e "const j=JSON.parse(require('fs').readFileSync('manifest.json','utf8')); if(!j.id||!j.name||!j.version||!j.main) process.exit(1); if(j.name.toLowerCase().includes('eagle')) throw new Error('name must not contain Eagle'); console.log('manifest ok:', j.name, j.version)"
+      - name: Cache-isolation regression tests
+        run: node tools/selftest.js
+      - name: Auth/upload/blocklist end-to-end tests
+        run: node tools/authtest.js
+      - name: Serving-layer tests (ranges, headers, scanner filtering)
+        run: node tools/servetest.js
+      - name: Control-plane auth tests
+        run: node tools/ctrltest.js
+      - name: Package build + contents verification
+        run: python tools/pack.py
+        shell: bash

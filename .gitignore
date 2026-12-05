@@ -1,4 +1,5 @@
-index_cache.json
+index_cache*.json
+access.log.old
 config.json
 window-state.json
 *.eagleplugin

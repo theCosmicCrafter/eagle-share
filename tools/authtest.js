@@ -174,7 +174,7 @@ async function startGallery(port, dataDir, lib, extra = {}) {
     console.log('ok: loopback blocklist entries safely ignored');
 
     mockEagle.close();
-    fs.rmSync(tmp, { recursive: true, force: true });
+    fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
     console.log('\nALL AUTH/UPLOAD TESTS PASSED');
 
     function clientIpOfLan() { return lanIP(); }
