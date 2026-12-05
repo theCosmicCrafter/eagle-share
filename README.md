@@ -32,7 +32,8 @@ machine's LAN address automatically; nothing to configure.
 ## Privacy
 
 - Binds only to your LAN interface — never the VPN tunnel, never the internet
-- Read-only: the plugin never writes into your `.library`
+- The gallery never modifies your `.library` — the one write path is explicit:
+  files you drag onto the gallery are imported through Eagle's own local API
 - Optional PIN gate; blank = open to anyone on the LAN
 - If another gallery service already owns the port, the panel reports
   "Already running" instead of fighting over it
@@ -41,8 +42,8 @@ machine's LAN address automatically; nothing to configure.
 
 - Host-header allowlist on every request — blocks DNS-rebinding, the main way
   web pages could otherwise read a LAN service
-- Optional PIN: `HttpOnly`+`SameSite` cookie, timing-safe compare, config
-  changes disabled over the network when no PIN is set
+- Optional PIN: `HttpOnly`+`SameSite` cookie, timing-safe compare; configuration
+  writes are loopback-only, so network viewers can never change the PIN
 - `nosniff` + `default-src 'none'` on all file responses (SVG can't run script
   in the gallery origin)
 - Loopback-only control channel; every request (reads too) requires the

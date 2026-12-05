@@ -187,7 +187,7 @@ async function loadMore(){
   for(const it of r.items){
     const c = document.createElement('div');
     c.className='cell';
-    c.innerHTML = `<img loading="lazy" src="/thumb/${it.id}" onerror="this.style.display='none'">`+
+    c.innerHTML = `<img loading="lazy" src="/thumb/${esc(it.id)}" onerror="this.style.display='none'">`+
                   `<div class="nm">${esc(it.name)}</div>`;
     c.onclick = ()=>openLB(items.indexOf(it));
     items.push(it); grid.appendChild(c);

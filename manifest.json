@@ -1,6 +1,6 @@
 {
     "id": "37079b27-353b-4ef6-b22f-7c11dd645e23",
-    "version": "1.1.0",
+    "version": "1.1.1",
     "platform": "all",
     "arch": "all",
     "name": "LAN Gallery",
@@ -27,5 +27,5 @@
         "vibrancy": true,
         "opacity": 1
     },
-    "description": "Share your library as a local-network web gallery — browse, search, and download from any device, and drop files back into the vault."
+    "description": "Share your library as a local-network web gallery â€” browse, search, and download from any device, and drop files back into the vault."
 }
