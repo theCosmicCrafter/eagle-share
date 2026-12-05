@@ -195,9 +195,11 @@ function createGallery(opts) {
         return items;
     }
 
+    let scanPromise = null;
     async function rescan() {
-        if (state.scanning) return;
+        if (state.scanning) return scanPromise;
         state.scanning = true; state.progress = 0; state.error = null;
+        scanPromise = (async () => {
         try {
             const items = await scan();
             const folders = await loadFolderTree();
@@ -215,6 +217,8 @@ function createGallery(opts) {
                 await fsp.rename(tmp, cacheFile());
             } catch (e) {}
         } finally { state.scanning = false; }
+        })().catch(() => {});
+        return scanPromise;
     }
 
     async function loadCache() {
@@ -779,6 +783,10 @@ function createGallery(opts) {
 
     async function stop() {
         clearInterval(watchTimer);
+        // cancel a debounced rescan and wait out any in-flight scan — plugin
+        // shutdown must not leave directory handles open on the library
+        clearTimeout(rescanTimer);
+        if (scanPromise) await scanPromise;
         if (server) { const s = server; server = null; await new Promise(r => s.close(r)); }
         state.running = false;
     }
